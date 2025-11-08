@@ -1,0 +1,16 @@
+[package]
+name = "sensors"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+
+[features]
+default = []
+std = []
+alloc = []
+
+[dependencies]
+# Add your sensor dependencies here
+# Use default-features = false for no_std compatibility where needed
+veml7700 = { version = "0.3", default-features = false }

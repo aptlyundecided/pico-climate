@@ -1,0 +1,48 @@
+[jobs.check-no_std]
+command = [
+    "cargo",
+    "check",
+    "-p",
+    "sensors",
+    "--target",
+    "thumbv8m.main-none-eabihf",
+]
+default_watch = false
+
+[jobs.test]
+command = [
+    "cargo",
+    "test",
+    "-p",
+    "sensors",
+    "--target",
+    "x86_64-pc-windows-msvc",
+    "--features",
+    "std",
+    "--",
+    "--nocapture",
+    "--show-output",
+    "--test-threads=1",
+    "--format=pretty",        # Pretty format shows more details
+]
+need_stdout = true
+env = { RUST_BACKTRACE = "short" }
+default_watch = true
+analyzer = "nextest"
+
+[jobs.test-sensors]
+command = [
+    "cargo",
+    "test",
+    "-p",
+    "sensors",
+    "--target",
+    "x86_64-pc-windows-msvc",
+    "--features",
+    "std",
+]
+default_watch = false
+
+[keybindings]
+o = "toggle-raw-output" # press `o` to switch to full, unfiltered output
+s = "toggle-summary"    # press `s` to disable the compact view
