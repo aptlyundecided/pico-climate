@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/sensors", "crates/sd-card", "firmware", "host-receiver"]
+members = [
+    "crates/sensors",
+    "firmware",
+    "host-receiver",
+    "crates/w25q128-driver",
+    "crates/flash-store",
+]
 resolver = "2"
 
 [workspace.package]

@@ -1,0 +1,14 @@
+[package]
+name = "w25q128-driver"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+embedded-hal = "1"
+
+[dev-dependencies]
+[dev-dependencies.embedded-hal-mock]
+version = "0.11"
+default-features = false
+features = ["eh1"]

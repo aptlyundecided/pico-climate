@@ -1,0 +1,9 @@
+[package]
+name = "flash-store"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+embedded-hal = "1"
+w25q128-driver = { path = "../w25q128-driver" }
