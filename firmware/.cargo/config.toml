@@ -1,0 +1,3 @@
+[alias]
+check-only = "build --target thumbv8m.main-none-eabihf"
+move-to-device = "run --bin rp235x-project-template"

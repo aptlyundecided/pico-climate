@@ -28,16 +28,11 @@ rp235x-hal = { version = "0.3", features = [
     "binary-info",
 ] }
 
+flash-store = { path = "../crates/flash-store" }
+w25q128-driver = { path = "../crates/w25q128-driver" }
+
 sensors = { path = "../crates/sensors", default-features = false }
 veml7700 = { version = "0.3", default-features = false, features = [
     "is_sync",
     "lux_as_f32",
 ] }
-
-[[bin]]
-name = "move-to-device"
-path = "src/main.rs"
-
-[[bin]]
-name = "firmware"
-path = "src/main.rs"

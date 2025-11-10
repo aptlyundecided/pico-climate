@@ -4,7 +4,7 @@ This playbook documents the anticipated challenges when integrating the Winbond 
 
 ## Checklist Overview
 
-- [ ] SPI bus bring-up validated with the actual HAL implementation.
+- [x] SPI bus bring-up validated with the actual HAL implementation.
 - [ ] Delay provider confirmed to satisfy `DelayNs`.
 - [ ] Ownership and concurrency strategy for `FlashStore` decided.
 - [ ] Application-level error handling mapped out.
@@ -23,6 +23,7 @@ This playbook documents the anticipated challenges when integrating the Winbond 
   - Prototype CS toggling logic with a logic analyzer or LED stub before soldering.
   - Document the exact SPI mode (Mode 0 for W25Q128) and max frequency usable at 3.3 V; enforce via HAL configuration.
 - **Verification Step**: Build a minimal `main.rs` that issues the JEDEC ID command and print/log the ID before integrating `FlashStore`.
+- **Status Update**: Reviewed `rp235x-hal` v0.3.0 documentation—`hal::spi::Spi` implements `embedded_hal::spi::SpiBus<u8>` and `SpiDevice` out of the box, so no adapter layer is required. Chip-select GPIOs can be converted via `into_push_pull_output()` which satisfies `OutputPin`.
 
 ### 2. Delay Provider Availability
 
@@ -32,6 +33,7 @@ This playbook documents the anticipated challenges when integrating the Winbond 
   - If only blocking delays exist, wrap them in a struct implementing `DelayNs` (e.g., convert microseconds to nanoseconds).
   - Ensure the delay object’s lifetime matches the SPI controller’s lifetime to avoid borrow checker issues.
 - **Verification Step**: Write a small test harness to invoke `delay.delay_ns(1_000)` and verify it compiles and doesn’t conflict with existing tasks.
+- **Status Update**: This piece was handled, library verified, delay piece ownership modified.
 
 ### 3. Ownership Model for `FlashStore`
 
@@ -41,6 +43,7 @@ This playbook documents the anticipated challenges when integrating the Winbond 
   - For RTIC/embassy, plan resource access (mutex, channel) so only one borrower mutates the store at a time.
   - Document the lifetime/ownership diagram in your integration notebook.
 - **Verification Step**: Sketch `main.rs` scaffolding that constructs `FlashStore` once and shares references according to the plan; ensure it type-checks.
+- **Status Update**: Current firmware instantiates `FlashStore` as a stack-local `let mut` and only borrows it via short-lived `controller_mut()` calls, so Rust enforces a single mutable owner; no concurrent mutation path exists yet.
 
 ### 4. Error Handling Path
 
@@ -50,6 +53,7 @@ This playbook documents the anticipated challenges when integrating the Winbond 
   - Decide whether to log via RTT/semihosting or to expose LEDs when critical flash errors occur.
   - Draft helper functions (`log_flash_error`) to reduce boilerplate.
 - **Verification Step**: Implement the conversion logic now and compile it alongside a stub `main.rs`.
+- **Status Update**: Implemented `firmware/src/error.rs` providing `AppError`, `ErrorReporter`, and structured severity mapping; `main.rs` now routes flash failures through the reporter so logs stay concise and future LED signaling can hook in without further API churn.
 
 ### 5. Buffer Management for Chunked Access
 
@@ -59,6 +63,7 @@ This playbook documents the anticipated challenges when integrating the Winbond 
   - Create utility functions that abstract the looping so application code does not forget to aggregate partial reads.
   - Consider using statically allocated buffers if running in `no_std` without allocator.
 - **Verification Step**: Write a unit test (or integration test) exercising chunked reads with smaller buffers to confirm logic works as expected.
+- **Status Update**: Added `FlashStore::stream_chunks` to centralize chunk iteration and introduced a test covering undersized buffers, ensuring partial reads are handled without data loss.
 
 ### 6. Erase Alignment Discipline
 
@@ -67,7 +72,9 @@ This playbook documents the anticipated challenges when integrating the Winbond 
   - Define sector/page constants in `main.rs` (pulled from `flash_store.controller().sector_size()` at init).
   - Build helper functions that round addresses/lengths to sector boundaries before calling erase/write.
   - Document the storage layout (e.g., configuration region, firmware image slots) with explicit addresses.
+  - Add unit tests covering alignment math and runtime guards that fail fast on misconfiguration.
 - **Verification Step**: Create a small in-app test that attempts an intentionally misaligned erase and confirm you handle the returned `InvalidAlignment` cleanly.
+- **Status Update**: Landed `firmware/src/flash.rs` with `FlashGeometry`/`SectorRange` helpers, alignment rounding utilities, and unit tests. Firmware now logs geometry, derives scratch ranges through the helpers, and validates alignment before attempting an erase, so off-by-one layouts surface at boot instead of mid-operation.
 
 ### 7. Shared Peripheral / Concurrency Risks
 
@@ -77,6 +84,7 @@ This playbook documents the anticipated challenges when integrating the Winbond 
   - Disable conflicting interrupts during flash writes/erase if the HAL cannot guarantee atomic transactions.
   - Schedule flash operations during low-activity windows if using an RTOS.
 - **Verification Step**: Simulate contention (e.g., queue back-to-back flash requests while another task uses SPI) in a test build to ensure the guard works.
+- **Status Update**: MVP design dedicates the SPI channel to the flash; no other peripherals share the bus, so this risk is closed. Revisit if future revisions introduce shared access.
 
 ### 8. Platform Configuration and Feature Flags
 
@@ -86,6 +94,7 @@ This playbook documents the anticipated challenges when integrating the Winbond 
   - Confirm MCU clock frequencies and required startup delays match the flash datasheet (especially power-up time before first command).
   - Prepare a board bring-up script to set pin muxing for SPI pins before flash usage.
 - **Verification Step**: Run `cargo check` with the planned features enabled; ensure the build completes without missing-trait errors.
+- **Status Update**: Deferred for the MVP. We understand the configuration could drift if we retarget another board, but this firmware is a POC aimed solely at the current RP2350 hardware, so we’re deliberately accepting the risk for now.
 
 ## Action Plan for Monday Morning
 

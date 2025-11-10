@@ -111,6 +111,37 @@ where
             Ok(())
         }
     }
+
+    /// Iterates over the device in chunks, invoking `on_chunk` for each populated slice.
+    ///
+    /// This helper guarantees that partial chunks (for example, when the provided buffer is
+    /// smaller than `chunk_size` or the final chunk at the end of the device) are surfaced with
+    /// their actual length so callers cannot accidentally drop trailing data.
+    ///
+    /// The provided `buf` is reused for every read; the slice passed to `on_chunk` is valid only
+    /// for the duration of the call.
+    pub fn stream_chunks<F>(
+        &mut self,
+        chunk_size: usize,
+        buf: &mut [u8],
+        mut on_chunk: F,
+    ) -> Result<(), FlashStoreError<C::Error>>
+    where
+        F: FnMut(&[u8]),
+    {
+        if buf.is_empty() {
+            return Err(FlashStoreError::BufferTooSmall);
+        }
+        let mut reader = self.chunk_reader(chunk_size)?;
+        loop {
+            let read = reader.next(buf)?;
+            if read == 0 {
+                break;
+            }
+            on_chunk(&buf[..read]);
+        }
+        Ok(())
+    }
 }
 
 /// Iterator-style helper that reads through flash sequentially.
@@ -198,6 +229,11 @@ impl<SPI, CS, DELAY> W25Q128Controller<SPI, CS, DELAY> {
     /// Mutable access to the low-level driver.
     pub fn driver_mut(&mut self) -> &mut W25Q128<SPI, CS> {
         &mut self.driver
+    }
+
+    /// Mutable access to the delay provider.
+    pub fn delay_mut(&mut self) -> &mut DELAY {
+        &mut self.delay
     }
 }
 
@@ -353,6 +389,25 @@ mod tests {
         }
 
         // reader should reach the end
+        assert_eq!(collected.len(), 512);
+        for (idx, byte) in collected.into_iter().enumerate() {
+            assert_eq!(byte, idx as u8);
+        }
+    }
+
+    #[test]
+    fn stream_chunks_handles_small_working_buffer() {
+        let mut controller = MockFlash::new(512, 256, 128);
+        controller.set_pattern(|idx| idx as u8);
+
+        let mut store = FlashStore::new(controller);
+        let mut buffer = [0u8; 64];
+        let mut collected = Vec::new();
+
+        store
+            .stream_chunks(128, &mut buffer, |chunk| collected.extend_from_slice(chunk))
+            .unwrap();
+
         assert_eq!(collected.len(), 512);
         for (idx, byte) in collected.into_iter().enumerate() {
             assert_eq!(byte, idx as u8);

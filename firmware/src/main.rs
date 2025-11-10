@@ -5,10 +5,17 @@
 #![no_std]
 #![no_main]
 
+mod error;
+mod flash;
+
 use core::fmt::Write;
 use defmt::*;
 use defmt_rtt as _;
+use embedded_hal::delay::DelayNs;
 use embedded_hal::digital::OutputPin;
+use embedded_hal::spi::MODE_0;
+use error::{ErrorReporter, FlashOperation, NullSignal};
+use flash_store::{FlashStore, W25Q128Controller};
 use heapless::String;
 use panic_probe as _;
 use rp235x_hal::clocks::init_clocks_and_plls;
@@ -18,6 +25,7 @@ use rp235x_hal::{Clock, pac};
 use usb_device::prelude::*;
 use usbd_serial::{SerialPort, USB_CLASS_CDC};
 use veml7700::{Gain, IntegrationTime, Veml7700};
+use w25q128_driver::W25Q128;
 
 // Provide an alias for our BSP so we can switch targets quickly.
 // Uncomment the BSP you included in Cargo.toml, the rest of the code does not need to change.
@@ -34,6 +42,7 @@ const TARGET_INTEGRATION: IntegrationTime = IntegrationTime::_100ms;
 #[entry]
 fn main() -> ! {
     info!("Program start");
+    let mut error_reporter = ErrorReporter::new(NullSignal::default());
     let mut pac = pac::Peripherals::take().unwrap();
     let core = cortex_m::Peripherals::take().unwrap();
     let mut watchdog = hal::Watchdog::new(pac.WATCHDOG);
@@ -62,7 +71,56 @@ fn main() -> ! {
     );
 
     // Configure the Delay system for the project.
-    let mut delay = cortex_m::delay::Delay::new(core.SYST, clocks.system_clock.freq().to_Hz());
+    let flash_spi_sclk = pins.gpio18.into_function::<hal::gpio::FunctionSpi>();
+    let flash_spi_mosi = pins.gpio19.into_function::<hal::gpio::FunctionSpi>();
+    let flash_spi_miso = pins.gpio16.into_function::<hal::gpio::FunctionSpi>();
+    let mut flash_cs = pins.gpio17.into_push_pull_output();
+    let flash_spi =
+        hal::Spi::<_, _, _, 8>::new(pac.SPI0, (flash_spi_mosi, flash_spi_miso, flash_spi_sclk))
+            .init(
+                &mut pac.RESETS,
+                clocks.peripheral_clock.freq(),
+                16_000_000u32.Hz(),
+                MODE_0,
+            );
+    let _ = flash_cs.set_high();
+    let flash_delay = FlashDelay::new(core.SYST, clocks.system_clock.freq().to_Hz());
+    let flash_driver = W25Q128::new(flash_spi, flash_cs);
+    let flash_controller = W25Q128Controller::new(flash_driver, flash_delay);
+    let mut flash_store = FlashStore::new(flash_controller);
+    let flash_geometry = flash::FlashGeometry::from(&flash_store);
+    info!(
+        "flash geometry capacity={} sector={} page={}",
+        flash_geometry.capacity(),
+        flash_geometry.sector_size(),
+        flash_geometry.page_size()
+    );
+    const SCRATCH_BYTES_REQUESTED: usize = 6000;
+    const SCRATCH_START_RAW: u32 = 0;
+    let scratch_offset = flash_geometry.align_offset_down(SCRATCH_START_RAW);
+    let scratch_length = flash_geometry.align_length_up(SCRATCH_BYTES_REQUESTED);
+    if let Ok(scratch_range) =
+        flash::SectorRange::new(&flash_geometry, scratch_offset, scratch_length)
+    {
+        debug!(
+            "scratch range offset={} length={} (requested {}B)",
+            scratch_range.offset(),
+            scratch_range.length(),
+            SCRATCH_BYTES_REQUESTED
+        );
+        let next_region = flash_geometry.align_offset_up(
+            scratch_range
+                .offset()
+                .saturating_add(scratch_range.length() as u32),
+        );
+        debug!("next region begins at {}", next_region);
+    } else {
+        warn!("scratch range layout invalid; adjust sector alignment");
+    }
+    match flash_store.controller_mut().driver_mut().read_jedec_id() {
+        Ok(id) => info!("W25Q128 JEDEC ID {:02X} {:02X} {:02X}", id[0], id[1], id[2]),
+        Err(err) => error_reporter.report_flash_driver(FlashOperation::Identify, err),
+    }
 
     // SD card integration sketch (see `crates/sd-card` crate):
     // - Create a struct implementing `sd_card::HardwareInterface` that wraps the
@@ -104,7 +162,7 @@ fn main() -> ! {
         Ok(()) => {
             info!("VEML7700 sensor enabled");
             // Datasheet recommends waiting at least 4 ms after enabling before the first read
-            delay.delay_ms(5);
+            flash_store.controller_mut().delay_mut().delay_ms(5);
         }
         Err(err) => {
             warn!("Failed to enable VEML7700 sensor: {:?}", Debug2Format(&err));
@@ -241,7 +299,10 @@ fn main() -> ! {
 
         // Small delay to avoid busy-waiting
         // USB polling needs to happen frequently, but we can add a small delay
-        delay.delay_ms(LOOP_DELAY_MS);
+        flash_store
+            .controller_mut()
+            .delay_mut()
+            .delay_ms(LOOP_DELAY_MS);
     }
 }
 
@@ -255,3 +316,37 @@ pub static PICOTOOL_ENTRIES: [rp235x_hal::binary_info::EntryAddr; 5] = [
     rp235x_hal::binary_info::rp_cargo_homepage_url!(),
     rp235x_hal::binary_info::rp_program_build_attribute!(),
 ];
+
+struct FlashDelay {
+    inner: cortex_m::delay::Delay,
+}
+
+impl FlashDelay {
+    fn new(syst: cortex_m::peripheral::SYST, sysclk_hz: u32) -> Self {
+        Self {
+            inner: cortex_m::delay::Delay::new(syst, sysclk_hz),
+        }
+    }
+
+    fn delay_ms(&mut self, ms: u32) {
+        self.inner.delay_ms(ms);
+    }
+}
+
+impl DelayNs for FlashDelay {
+    fn delay_ns(&mut self, ns: u32) {
+        if ns == 0 {
+            return;
+        }
+        let micros = (ns + 999) / 1_000;
+        self.inner.delay_us(micros);
+    }
+
+    fn delay_us(&mut self, us: u32) {
+        self.inner.delay_us(us);
+    }
+
+    fn delay_ms(&mut self, ms: u32) {
+        self.inner.delay_ms(ms);
+    }
+}
